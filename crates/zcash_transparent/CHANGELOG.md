@@ -10,6 +10,141 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.8] - 2026-12-11
+
+### Added
+
+- Added `pq::threshold::Threshold`, the k-of-n post-quantum body from
+  ZIP 273 over up to 20 sorted keys. It builds the body and its
+  commitment, reads a body back, and writes the spending script from the
+  cosigners' signatures. It checks each selected signature's length and
+  queries each key at most once
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+
+## [7.0.0-alpha.7] - 2026-12-10
+
+### Added
+
+- `builder::Error::DuplicatePrevout` reports an input whose outpoint another
+  input of the transaction already spends. `builder::Error` is not
+  `#[non_exhaustive]`, so an exhaustive match on it must handle the new variant
+  ([#890](https://github.com/zakura-core/common/pull/890)).
+
+## [7.0.0-alpha.6] - 2026-12-10
+
+### Added
+
+- `pq::output::commitment_to` and `pq::output::COMMITMENT_PERSONALIZATION`,
+  the format 0 commitment to a PQ spending script
+  ([#862](https://github.com/zakura-core/common/pull/862)).
+
+### Changed
+
+- `PqOutput::committing_to` now refuses a body that every spend would
+  reject, using `pq::check_body`, so a wallet cannot lock coins to a script
+  that holds a refused opcode. It previously checked only the body's size
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- A format 0 PQ output now commits to its spending script with BLAKE2b-256
+  personalized with `ZcashIP273Script`, instead of SHA-256. Every PQ output
+  commitment and PQ address changes: `pq::output::PqOutput::committing_to`,
+  `pq::output::PqOutput::authenticate_spend` and `pq::single_key::commitment`
+  all use the new hash
+  ([#862](https://github.com/zakura-core/common/pull/862)).
+- The Bonsai checker verifies raw signatures with implicit SIGHASH_ALL for v7 PQ inputs ([#865](https://github.com/zakura-core/common/pull/865)).
+- Replaced `pq::output::signing_context(network, parameters)` with
+  `pq::output::SIGNING_CONTEXT`. All networks use the same six bytes,
+  `ZcashT`. The v7 signature digest commits to the spent output's format
+  and scheme. PQ signatures made with the previous network-specific
+  contexts fail verification under the new context
+  ([#871](https://github.com/zakura-core/common/pull/871)).
+- Removed the network argument from `pq::output::PqOutput::verify_spend`
+  ([#871](https://github.com/zakura-core/common/pull/871)).
+- Updated `zpq-blake2-160` to the published 0.4.0-rc.2 release. Bonsai now takes the signing context itself and binds it to
+  the message as FIPS 205 pure SLH-DSA does: a zero byte, the context length,
+  the context, then the message. `pq::bonsai::SigningKey::sign` and
+  `pq::bonsai::verify` keep their signatures and pass the context through
+  instead of prefixing it, so every PQ signature changes. The release also
+  derives different keys from the same seeds, so PQ public keys change, and
+  with them the output commitments and addresses made from them. Keep the
+  previous implementation to restore earlier keys and verify their
+  signatures, and give new keys a fresh public seed
+  ([#872](https://github.com/zakura-core/common/pull/872)).
+
+## [7.0.0-alpha.5] - 2026-12-07
+
+### Changed
+
+- **Breaking:** Bonsai now uses `zpq-blake2-160` 0.4.0-rc.1. The first 40 bytes of
+  the 60-byte seed form one secret. The revised key derivation and tree hash change
+  public keys and signatures. Keep the 0.3.0 implementation to recover old keys
+  or verify old signatures.
+
+## [7.0.0-alpha.4] - 2026-12-06
+
+### Changed
+
+- PQ transparent scheme 1 now uses Bonsai with BLAKE2s and BLAKE2b.
+  The same seed produces a different public key. SHA-2 signatures no longer
+  verify, even though the key and signature lengths are unchanged
+  ([#838](https://github.com/zakura-core/common/pull/838)).
+
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Changed
+
+- `pq::ParameterSet::from_address_scheme` returns `None` for an address
+  scheme with no parameter set, so a sender refuses that payment before
+  building it
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+
+## [7.0.0-alpha.2] - 2026-12-05
+
+### Added
+
+- Added `pq::ParameterSet::address_scheme` and `from_address_scheme`, which
+  convert between a parameter set and the `zcash_address::unified::PqScheme`
+  that a Unified Address receiver names
+  ([#806](https://github.com/zakura-core/common/pull/806)).
+- Added `pq::PQ_SCHEME_BONSAI`, the scheme number of Bonsai within format 0
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
+### Changed
+
+- `pq::ParameterSet::check_budget` and `pq::output::PqSpend::sig_op_count`
+  now never exceed twenty checks, whatever the size of the input script
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
+## [7.0.0-alpha.1] - 2026-12-05
+
+### Added
+
+- Added `zip48::P2shFullViewingKey`, `zip48::P2shIncomingViewingKey` and the
+  P2SH viewing key items that ZIP 316 Revision 2 carries
+  ([#782](https://github.com/zakura-core/common/pull/782)). Their constructors and
+  parsers refuse a repeated cosigner public key with
+  `P2shViewingKeyError::DuplicatePubKeys`, as `zip48::FullViewingKey::standard`
+  does.
+- Added the `pq` module, which verifies spends of post-quantum (Bonsai)
+  transparent outputs: `pq::output::PqOutput` with `authenticate_spend` and
+  `verify_spend`, `pq::single_key`, `pq::ParameterSet`, and the Bonsai
+  primitives in `pq::bonsai`
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+
+### Changed
+
+- Bonsai is now the crates.io `zpq-sha2-160` 0.2.0 release instead of a git
+  revision. Its domain-separation labels all carry v1, so Bonsai keys and
+  signatures differ from those made with the earlier revision
+  ([#802](https://github.com/zakura-core/common/pull/802)).
+
+## [6.0.0-rc.1] - 2026-11-29
+
+### Added
+
+- Added `builder::TransparentBuilder::build_v7_coinbase`, which builds the
+  outputs-only transparent bundle of a ZIP 248 v7 coinbase transaction
+  ([#754](https://github.com/zakura-core/common/pull/754)).
+
 ## [5.0.0] - 2026-11-02
 
 ### Changed

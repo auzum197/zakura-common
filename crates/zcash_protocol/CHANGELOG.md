@@ -10,6 +10,65 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-10
+
+### Changed
+
+- `constants::V7_VERSION_GROUP_ID` is now `0x8787A320`, the value ZIP 248
+  assigns, in place of the placeholder `0xFFFFFFF7`. A v7 transaction encoded
+  or signed with the placeholder does not parse or verify under the new value
+  ([#823](https://github.com/zakura-core/common/pull/823)).
+- Set the NU8 activation height for Testnet to 4726000: `TEST_NETWORK` now
+  returns `Some(4726000)` from `activation_height(NetworkUpgrade::Nu8)` and
+  selects `BranchId::Nu8` from that height onward. Mainnet has no NU8
+  activation height
+  ([#853](https://github.com/zakura-core/common/pull/853)).
+- NU8 keeps NU7's 25-second spacing in ZIP 318 scheduling, anchor boundaries
+  and rolling expiry, because Zakura backed out ZIP 223's 20-second blocks
+  ([zakura#2874](https://github.com/zakura-core/zakura/pull/2874)).
+  `NU8_TARGET_SPACING` is now 25, and `NU8_SAPLING_BLOCK_IO_LIMIT`,
+  `NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT` and `NU8_GLOBAL_SHIELDED_BUDGET`
+  equal the NU7 limits
+  ([#853](https://github.com/zakura-core/common/pull/853)).
+
+## [7.0.0-alpha.1] - 2026-12-05
+
+### Changed
+
+- Renamed the NU7.1 upgrade to NU8: `NetworkUpgrade::Nu7_1` and
+  `BranchId::Nu7_1` are now `Nu8`, `LocalNetwork::nu7_1` is now `nu8`, and
+  `consensus::NU7_1_TARGET_SPACING`, `NU7_1_SAPLING_BLOCK_IO_LIMIT`,
+  `NU7_1_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT` and `NU7_1_GLOBAL_SHIELDED_BUDGET`
+  now start with `NU8_`. `NetworkUpgrade::Nu8` displays as `Nu8`
+  ([#787](https://github.com/zakura-core/common/pull/787)).
+- Changed the consensus branch ID of `BranchId::Nu8` from the placeholder
+  `0xfffffffe` to `0x42e13092`. `BranchId::try_from(0xfffffffe)` now fails
+  ([#787](https://github.com/zakura-core/common/pull/787)).
+
+## [6.0.0-rc.1] - 2026-11-29
+
+### Added
+
+- Added `NetworkUpgrade::Nu7_1` and `BranchId::Nu7_1`, the upgrade that is
+  expected to deploy the ZIP 248 v7 transaction format. It has no Mainnet or
+  Testnet activation height, and its branch ID `0xfffffffe` is a placeholder
+  until a deployment ZIP assigns one. Both enums are exhaustive, so the new
+  variants break downstream exhaustive matches
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+- Added `LocalNetwork::nu7_1`, which is a breaking change for code that builds
+  `LocalNetwork` with a struct literal
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+- Added `constants::V7_TX_VERSION` and `constants::V7_VERSION_GROUP_ID`. ZIP 248
+  has not assigned the version group ID, so `0xFFFFFFF7` is a placeholder
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+
+### Changed
+
+- ZIP 318 scheduling, anchor boundaries and rolling expiry support 20-second
+  blocks. Use `BlockSpacing::target_spacing_seconds` or the duration methods in
+  place of `blocks_per_reference_block`, whose integer result cannot represent
+  the new spacing ratio ([#755](https://github.com/zakura-core/common/pull/755)).
+
 ## [5.0.0] - 2026-11-02
 
 ### Added

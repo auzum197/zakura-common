@@ -56,6 +56,21 @@ pub const NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = 330;
 /// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
 pub const NU7_GLOBAL_SHIELDED_BUDGET: usize = 330;
 
+/// The target spacing in seconds from NU8: NU7's 25 seconds.
+///
+/// NU8 keeps NU7's spacing and block limits, because Zakura backed out ZIP 223's
+/// 20-second blocks ([zakura#2874]).
+///
+/// [zakura#2874]: https://github.com/zakura-core/zakura/pull/2874
+pub const NU8_TARGET_SPACING: u32 = SECONDS_PER_BLOCK / NU7_POW_TARGET_SPACING_RATIO;
+/// The limit on Sapling spends plus outputs per block from NU8: NU7's limit.
+pub const NU8_SAPLING_BLOCK_IO_LIMIT: usize = NU7_SAPLING_BLOCK_IO_LIMIT;
+/// The limit on actions in each of the Orchard and Ironwood pools per block from NU8:
+/// NU7's limit.
+pub const NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT;
+/// The limit on the combined shielded cost per block from NU8: NU7's limit.
+pub const NU8_GLOBAL_SHIELDED_BUDGET: usize = NU7_GLOBAL_SHIELDED_BUDGET;
+
 impl BlockHeight {
     pub const fn from_u32(v: u32) -> BlockHeight {
         BlockHeight(v)
@@ -517,6 +532,7 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(3_364_600)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405)),
+            NetworkUpgrade::Nu8 => None,
         }
     }
 }
@@ -546,6 +562,7 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(4_052_000)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(4_134_000)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(4_465_026)),
+            NetworkUpgrade::Nu8 => Some(BlockHeight(4_726_000)),
         }
     }
 }
@@ -623,6 +640,14 @@ pub enum NetworkUpgrade {
     ///
     /// [Nu7]: https://z.cash/upgrade/nu7/
     Nu7,
+    /// The NU8 network upgrade.
+    ///
+    /// Its rules, including the v7 transaction format of [ZIP 248], are being prepared
+    /// ahead of a deployment ZIP. It activates on Testnet and has no Mainnet activation
+    /// height.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    Nu8,
 }
 
 impl fmt::Display for NetworkUpgrade {
@@ -639,6 +664,7 @@ impl fmt::Display for NetworkUpgrade {
             NetworkUpgrade::Nu6_2 => write!(f, "Nu6.2"),
             NetworkUpgrade::Nu6_3 => write!(f, "Nu6.3"),
             NetworkUpgrade::Nu7 => write!(f, "Nu7"),
+            NetworkUpgrade::Nu8 => write!(f, "Nu8"),
         }
     }
 }
@@ -660,6 +686,7 @@ impl NetworkUpgrade {
             NetworkUpgrade::Nu6_2 => BranchId::Nu6_2,
             NetworkUpgrade::Nu6_3 => BranchId::Nu6_3,
             NetworkUpgrade::Nu7 => BranchId::Nu7,
+            NetworkUpgrade::Nu8 => BranchId::Nu8,
         }
     }
 }
@@ -680,7 +707,20 @@ const UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     NetworkUpgrade::Nu6_2,
     NetworkUpgrade::Nu6_3,
     NetworkUpgrade::Nu7,
+    NetworkUpgrade::Nu8,
 ];
+
+/// Returns the first height governed by NU7 or a later upgrade, or `None` if
+/// none are scheduled. Use this for rules inherited from NU7 on local networks
+/// that can activate a successor without scheduling NU7 separately.
+pub fn nu7_activation_height<P: Parameters>(params: &P) -> Option<BlockHeight> {
+    UPGRADES_IN_ORDER
+        .iter()
+        .copied()
+        .skip_while(|upgrade| *upgrade != NetworkUpgrade::Nu7)
+        .filter_map(|upgrade| params.activation_height(upgrade))
+        .min()
+}
 
 /// The "grace period" defined in [ZIP 212].
 ///
@@ -735,9 +775,14 @@ pub enum BranchId {
     Nu6_3,
     /// The consensus rules to be deployed by [`NetworkUpgrade::Nu7`].
     Nu7,
+    /// The consensus rules to be deployed by [`NetworkUpgrade::Nu8`].
+    Nu8,
 }
 
 const NU7_BRANCH_ID: u32 = 0x7719_0ad9;
+
+/// The consensus branch ID of NU8.
+const NU8_BRANCH_ID: u32 = 0x42e1_3092;
 
 impl TryFrom<u32> for BranchId {
     type Error = &'static str;
@@ -756,6 +801,7 @@ impl TryFrom<u32> for BranchId {
             0x5437_f330 => Ok(BranchId::Nu6_2),
             0x37a5_165b => Ok(BranchId::Nu6_3),
             NU7_BRANCH_ID => Ok(BranchId::Nu7),
+            NU8_BRANCH_ID => Ok(BranchId::Nu8),
             _ => Err("Unknown consensus branch ID"),
         }
     }
@@ -776,6 +822,7 @@ impl From<BranchId> for u32 {
             BranchId::Nu6_2 => 0x5437_f330,
             BranchId::Nu6_3 => 0x37a5_165b,
             BranchId::Nu7 => NU7_BRANCH_ID,
+            BranchId::Nu8 => NU8_BRANCH_ID,
         }
     }
 }
@@ -814,6 +861,7 @@ impl BranchId {
             BranchId::Nu6_2 => NetworkUpgrade::Nu6_2,
             BranchId::Nu6_3 => NetworkUpgrade::Nu6_3,
             BranchId::Nu7 => NetworkUpgrade::Nu7,
+            BranchId::Nu8 => NetworkUpgrade::Nu8,
         })
     }
 
@@ -869,7 +917,7 @@ impl BranchId {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1
             | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 => false,
+            BranchId::Nu7 | BranchId::Nu8 => false,
         }
     }
 
@@ -880,7 +928,7 @@ impl BranchId {
             Sprout | Overwinter => false,
             Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 => true,
+            BranchId::Nu7 | BranchId::Nu8 => true,
         }
     }
 
@@ -891,7 +939,7 @@ impl BranchId {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
             Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 => true,
+            BranchId::Nu7 | BranchId::Nu8 => true,
         }
     }
 
@@ -905,7 +953,7 @@ impl BranchId {
             Nu5 | Nu6 | Nu6_1 => Some(OrchardProtocolRevision::InsecureV1),
             Nu6_2 => Some(OrchardProtocolRevision::V2),
             Nu6_3 => Some(OrchardProtocolRevision::V3),
-            Nu7 => Some(OrchardProtocolRevision::V3),
+            Nu7 | Nu8 => Some(OrchardProtocolRevision::V3),
         }
     }
 }
@@ -954,6 +1002,7 @@ pub mod testing {
             BranchId::Nu6_2,
             BranchId::Nu6_3,
             BranchId::Nu7,
+            BranchId::Nu8,
         ])
     }
 
@@ -1020,6 +1069,7 @@ mod tests {
                 nu6_2: Some(BlockHeight(5)),
                 nu6_3,
                 nu7: Some(BlockHeight(20)),
+                nu8: None,
             };
             for branch in core::iter::once(BranchId::Sprout)
                 .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
@@ -1079,6 +1129,38 @@ mod tests {
     }
 
     #[test]
+    fn nu8_activates_on_testnet_only() {
+        assert_eq!(BranchId::try_from(0x42e1_3092), Ok(BranchId::Nu8));
+        assert_eq!(u32::from(BranchId::Nu8), 0x42e1_3092);
+        assert_eq!(BranchId::Nu8.network_upgrade(), Some(NetworkUpgrade::Nu8));
+
+        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+        assert_eq!(BranchId::Nu8.height_bounds(&MAIN_NETWORK), None);
+        assert_eq!(
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(u32::MAX)),
+            BranchId::Nu7,
+        );
+
+        let activation = BlockHeight(4_726_000);
+        assert_eq!(
+            TEST_NETWORK.activation_height(NetworkUpgrade::Nu8),
+            Some(activation),
+        );
+        assert_eq!(
+            BranchId::Nu8.height_bounds(&TEST_NETWORK),
+            Some((activation, None)),
+        );
+        assert_eq!(
+            BranchId::for_height(&TEST_NETWORK, activation - 1),
+            BranchId::Nu7,
+        );
+        assert_eq!(
+            BranchId::for_height(&TEST_NETWORK, activation),
+            BranchId::Nu8,
+        );
+    }
+
+    #[test]
     fn nu7_mainnet_activation_height() {
         assert_eq!(
             MAIN_NETWORK.activation_height(NetworkUpgrade::Nu7),
@@ -1125,16 +1207,12 @@ mod tests {
             BranchId::Nu7,
         );
         assert_eq!(
-            BranchId::for_height(&TEST_NETWORK, BlockHeight(u32::MAX)),
-            BranchId::Nu7,
-        );
-        assert_eq!(
             BranchId::Nu6_3.height_bounds(&TEST_NETWORK),
             Some((BlockHeight(4_134_000), Some(BlockHeight(4_465_026)))),
         );
         assert_eq!(
             BranchId::Nu7.height_bounds(&TEST_NETWORK),
-            Some((BlockHeight(4_465_026), None)),
+            Some((BlockHeight(4_465_026), Some(BlockHeight(4_726_000)))),
         );
     }
 

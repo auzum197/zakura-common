@@ -215,6 +215,10 @@ criteria = "safe-to-deploy"
 version = "1.1.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake2]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+
 [[exemptions.blake2b_simd]]
 version = "1.0.4"
 criteria = "safe-to-deploy"
@@ -287,6 +291,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.const-crc32-nostd]]
 version = "1.3.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.const-hex]]
+version = "1.19.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.constant_time_eq]]
@@ -1309,6 +1317,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zmij]]
 version = "1.0.23"
+criteria = "safe-to-deploy"
+
+[[exemptions.zpq-blake2-160]]
+version = "0.4.0-rc.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.zune-inflate]]

@@ -74,9 +74,76 @@ pub enum Error {
     #[error("public key type error")]
     PubKeyType,
 
+    /// A PQ signature had a length other than its scheme's fixed one.
+    #[error("invalid PQ signature length")]
+    PqSignatureSize,
+
+    /// The PQ evaluator bounds bytes as well as the legacy item count.
+    #[error("PQ script stack byte limit exceeded")]
+    StackBytes,
+
+    /// `OP_CHECKSIG` and `OP_CHECKSIGVERIFY` are invalid anywhere in a PQ script, executed
+    /// or not: a PQ script checks signatures only with its own opcodes, so a legacy opcode
+    /// never takes a second meaning there.
+    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKPQSIG")]
+    PqLegacyCheckSig,
+
+    /// `OP_CHECKMULTISIG` and `OP_CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
+    /// script: they check ECDSA signatures, which a PQ coin must never accept, and they
+    /// cannot say in advance how many checks they will run.
+    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKPQSIGADD")]
+    PqMultisig,
+
+    /// `OP_RIPEMD160`, `OP_SHA1` and `OP_HASH160` are invalid anywhere in a PQ script,
+    /// executed or not. Their 160-bit results give about 2^80 resistance to collisions and
+    /// to a quantum preimage search, against about 2^128 for the SHA-256 commitment.
+    #[error("OP_RIPEMD160, OP_SHA1 and OP_HASH160 are invalid in PQ scripts; use OP_SHA256")]
+    Pq160BitHash,
+
+    /// `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`, `OP_PICK` and `OP_TUCK` are invalid
+    /// anywhere in a PQ script, executed or not. `OP_DUP` and `OP_IFDUP` are the only
+    /// opcodes that copy a stack item there.
+    #[error("copy opcodes other than OP_DUP and OP_IFDUP are invalid in PQ scripts")]
+    PqCopyOpcode,
+
+    /// An executed `OP_DUP` or `OP_IFDUP` in a PQ script found an item longer than 520
+    /// bytes, the legacy limit on a stack element. A PQ input may push items up to a
+    /// signature's length, but these copy at most what a legacy script could; `OP_IFDUP`
+    /// refuses such an item even when it is false.
+    #[error("OP_DUP and OP_IFDUP take at most 520 bytes in a PQ script")]
+    PqDupSize,
+
+    /// An executed `OP_SHA256`, `OP_HASH256`, `OP_EQUAL`, `OP_EQUALVERIFY` or `OP_VERIFY`
+    /// in a PQ script would read an item longer than 520 bytes, the legacy limit on a stack
+    /// element, or an executed `OP_SWAP`, `OP_ROT`, `OP_2SWAP`, `OP_2ROT` or `OP_ROLL` would
+    /// reorder one. A signature-size argument can be consumed by a PQ check, not hashed,
+    /// compared, reordered or tested for truth by an opcode; only the final result's truth is
+    /// read whatever its length, once per input. The error carries the opcode that failed.
+    #[error("this opcode takes items of at most 520 bytes in a PQ script")]
+    PqOperandSize,
+
+    /// A PQ spend ran more signature checks than its input pays for.
+    #[error("PQ signature checks exceed the input's byte budget")]
+    PqCheckBudget,
+
+    /// A non-empty PQ signature failed. Only an empty signature may evaluate to false.
+    #[error("non-empty PQ signature failed")]
+    PqNullFail,
+
+    /// A PQ `IF` or `NOTIF` was given something other than an empty item or `0x01`, so a
+    /// third party could have swapped it for another value of the same truth.
+    #[error("PQ IF/NOTIF argument must be empty or 0x01")]
+    PqMinimalIf,
+
     // softfork safeness
     #[error("discouraged upgradable NOP encountered")]
     DiscourageUpgradableNOPs,
+
+    /// A nonempty signature without the `SIGHASH_ALL` hash type, where only that hash
+    /// type is allowed: under [`Flags::SigHashAllOnly`] in this evaluator, or in a
+    /// post-quantum spend, which allows `SIGHASH_ALL` alone and takes no flags.
+    #[error("signature hash type is not SIGHASH_ALL")]
+    SigHashNotAll,
 
     // extensions (these don’t exist in C++, and thus map to `UnknownError`)
     /// Corresponds to the `scriptnum_error` exception in C++.
@@ -116,7 +183,6 @@ impl From<signature::Error> for Error {
     }
 }
 
-#[cfg(feature = "signature-validation")]
 /// Threshold for lock_time: below this value it is interpreted as block number,
 /// otherwise as UNIX timestamp.
 const LOCKTIME_THRESHOLD: i64 = 500_000_000; // Tue Nov  5 00:53:20 1985 UTC
@@ -178,6 +244,14 @@ bitflags::bitflags! {
         ///
         /// See [BIP65](https://github.com/bitcoin/bips/blob/master/bip-0065.mediawiki) for details.
         const CHECKLOCKTIMEVERIFY = 1 << 9;
+
+        /// Require the `SIGHASH_ALL` hash type for every nonempty signature passed to a
+        /// checksig operation, whether or not the operation goes on to check it.
+        ///
+        /// This is the consensus rule for transparent inputs of a v7 transaction signed with
+        /// sighash variant 0 ([ZIP 248](https://zips.z.cash/zip-0248)): the variant 0 digest
+        /// does not depend on the hash type, so any other hash type would be malleable.
+        const SigHashAllOnly = 1 << 10;
     }
 }
 
@@ -216,7 +290,9 @@ impl SignatureChecker for NullSignatureChecker {
 
 /// A signature checker that uses a callback to get necessary information about the transaction
 /// involved.
-#[cfg(feature = "signature-validation")]
+///
+/// The type and its lock-time rule are available without `signature-validation`, for checkers
+/// that verify other signature schemes; only its ECDSA [`SignatureChecker`] impl needs it.
 #[derive(Copy, Clone)]
 pub struct CallbackTransactionSignatureChecker<'a> {
     /// The callback to be used to calculate the sighash.
@@ -246,7 +322,36 @@ pub(crate) fn cast_to_bool(vch: &[u8]) -> bool {
 /// Script is a stack machine (like Forth) that evaluates a predicate returning a bool indicating
 /// valid or not.  There are no loops.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Stack<T>(Vec<T>);
+pub struct Stack<T> {
+    items: Vec<T>,
+    /// The sum of the items' [`StackItem::payload_len`]. Every change to `items` goes through
+    /// the methods below, which keep it exact, so the post-quantum stack-byte limit is checked
+    /// without rescanning the stack after each opcode.
+    payload_bytes: usize,
+}
+
+mod sealed {
+    /// An element of a [`super::Stack`]. Public only so that it can bound `Stack`'s
+    /// methods; this module is private, so no other crate can name or implement it.
+    pub trait StackItem {
+        /// Returns the bytes this element counts toward its stack's payload total.
+        fn payload_len(&self) -> usize;
+    }
+}
+use sealed::StackItem;
+
+impl StackItem for Vec<u8> {
+    fn payload_len(&self) -> usize {
+        self.len()
+    }
+}
+
+/// Conditional flags carry no payload.
+impl StackItem for bool {
+    fn payload_len(&self) -> usize {
+        0
+    }
+}
 
 // NB: This isn’t in `impl Stack`, because that requires us to specify type parameters, even though
 //     this value doesn’t care about them.
@@ -255,15 +360,18 @@ pub(crate) const MAX_STACK_DEPTH: usize = 1000;
 
 /// Wraps a Vec (or whatever underlying implementation we choose in a way that matches the C++ impl
 /// and provides us some decent chaining)
-impl<T> Stack<T> {
+impl<T: StackItem> Stack<T> {
     /// Creates an empty stack.
     pub(crate) fn new() -> Self {
-        Stack(vec![])
+        Stack {
+            items: vec![],
+            payload_bytes: 0,
+        }
     }
 
     /// Fail if the Stack doesn’t contain at least `min` elements.
     pub(crate) fn check_len(&self, min: usize) -> Result<(), Error> {
-        let len = self.0.len();
+        let len = self.items.len();
         if min <= len {
             Ok(())
         } else {
@@ -272,7 +380,7 @@ impl<T> Stack<T> {
     }
 
     fn rindex(&self, i: usize) -> Result<usize, Error> {
-        let len = self.0.len();
+        let len = self.items.len();
         if i < len {
             Ok(len - i - 1)
         } else {
@@ -284,55 +392,56 @@ impl<T> Stack<T> {
     /// `rget(0)` returns the top element.
     pub(crate) fn rget(&self, i: usize) -> Result<&T, Error> {
         let idx = self.rindex(i)?;
-        self.0.get(idx).ok_or(Error::InvalidStackOperation(None))
+        self.items
+            .get(idx)
+            .ok_or(Error::InvalidStackOperation(None))
     }
 
     /// Removes and returns the top element from the stack.
     pub(crate) fn pop(&mut self) -> Result<T, Error> {
-        self.0
+        let value = self
+            .items
             .pop()
-            .ok_or(Error::InvalidStackOperation(Some((0, self.0.len()))))
+            .ok_or(Error::InvalidStackOperation(Some((0, self.items.len()))))?;
+        self.payload_bytes -= value.payload_len();
+        Ok(value)
     }
 
     /// Adds a new element to the top of the stack.
     pub(crate) fn push(&mut self, value: T) {
-        self.0.push(value)
+        self.payload_bytes += value.payload_len();
+        self.items.push(value)
     }
 
     /// Returns the number of elements in the stack.
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.items.len()
     }
 
     /// Returns an iterator over the stack.
     fn iter(&self) -> Iter<'_, T> {
-        self.0.iter()
-    }
-
-    /// Returns a mutable reference to the last element of the stack.
-    pub(crate) fn last_mut(&mut self) -> Result<&mut T, Error> {
-        let len = self.0.len();
-        self.0
-            .last_mut()
-            .ok_or(Error::InvalidStackOperation(Some((0, len))))
+        self.items.iter()
     }
 
     /// Returns a reference to the last element of the stack.
     pub(crate) fn last(&self) -> Result<&T, Error> {
-        self.0
+        self.items
             .last()
-            .ok_or(Error::InvalidStackOperation(Some((0, self.0.len()))))
+            .ok_or(Error::InvalidStackOperation(Some((0, self.items.len()))))
     }
 
     /// Removes an element from the stack, counting from the right.
     pub(crate) fn rremove(&mut self, start: usize) -> Result<T, Error> {
-        self.rindex(start).map(|rstart| self.0.remove(rstart))
+        let value = self.rindex(start).map(|rstart| self.items.remove(rstart))?;
+        self.payload_bytes -= value.payload_len();
+        Ok(value)
     }
 
     /// Inserts an element at the given index, counting from the right.
     pub(crate) fn rinsert(&mut self, i: usize, element: T) -> Result<(), Error> {
         let ri = self.rindex(i)?;
-        self.0.insert(ri, element);
+        self.payload_bytes += element.payload_len();
+        self.items.insert(ri, element);
         Ok(())
     }
 
@@ -359,13 +468,34 @@ impl<T> Stack<T> {
     }
 }
 
-impl<T: Clone> Stack<T> {
+impl Stack<bool> {
+    /// Returns a mutable reference to the last element of the stack.
+    ///
+    /// Only conditional flags, which carry no payload, can be changed in place, so this cannot
+    /// make the payload total stale.
+    pub(crate) fn last_mut(&mut self) -> Result<&mut bool, Error> {
+        let len = self.items.len();
+        self.items
+            .last_mut()
+            .ok_or(Error::InvalidStackOperation(Some((0, len))))
+    }
+}
+
+impl<T: StackItem + Clone> Stack<T> {
     /// Returns the last element of the stack as well as the remainder of the stack.
     pub(crate) fn split_last(&self) -> Result<(&T, Stack<T>), Error> {
-        self.0
+        self.items
             .split_last()
-            .ok_or(Error::InvalidStackOperation(Some((0, self.0.len()))))
-            .map(|(last, rem)| (last, Stack(rem.to_vec())))
+            .ok_or(Error::InvalidStackOperation(Some((0, self.items.len()))))
+            .map(|(last, rem)| {
+                (
+                    last,
+                    Stack {
+                        items: rem.to_vec(),
+                        payload_bytes: self.payload_bytes - last.payload_len(),
+                    },
+                )
+            })
     }
 
     /// Copies the element at `i` (from the right) onto the top of the stack.
@@ -432,6 +562,17 @@ impl State {
     pub(crate) fn altstack(&self) -> &Stack<Vec<u8>> {
         &self.altstack
     }
+
+    /// Fails if the primary and alternate stacks together hold more than `limit` payload
+    /// bytes. Runs after every opcode, so it reads the stacks' running totals rather than
+    /// summing their items.
+    pub(crate) fn check_stack_bytes(&self, limit: usize) -> Result<(), Error> {
+        if self.stack.payload_bytes + self.altstack.payload_bytes <= limit {
+            Ok(())
+        } else {
+            Err(Error::StackBytes)
+        }
+    }
 }
 
 /// Are we in an executing branch of the script?
@@ -471,6 +612,14 @@ impl SignatureChecker for CallbackTransactionSignatureChecker<'_> {
     }
 
     fn check_lock_time(&self, lock_time: i64) -> bool {
+        CallbackTransactionSignatureChecker::check_lock_time(self, lock_time)
+    }
+}
+
+impl CallbackTransactionSignatureChecker<'_> {
+    /// Whether `lock_time`, from `CHECKLOCKTIMEVERIFY`, is satisfied by this input: it is the
+    /// same kind of lock time as the transaction's and no later, and the input is not final.
+    pub fn check_lock_time(&self, lock_time: i64) -> bool {
         // There are two kinds of nLockTime: lock-by-blockheight
         // and lock-by-blocktime, distinguished by whether
         // nLockTime < LOCKTIME_THRESHOLD.
@@ -498,5 +647,256 @@ impl SignatureChecker for CallbackTransactionSignatureChecker<'_> {
         } else {
             !self.is_final
         }
+    }
+}
+
+#[cfg(test)]
+mod sighash_all_only_tests {
+    use alloc::vec::Vec;
+
+    use super::{Error, Flags, NullSignatureChecker};
+    use crate::script::{self, Code};
+
+    const OP_0: u8 = 0x00;
+    const OP_1: u8 = 0x51;
+    const OP_2: u8 = 0x52;
+    const OP_IF: u8 = 0x63;
+    const OP_ENDIF: u8 = 0x68;
+    const OP_EQUAL: u8 = 0x87;
+    const OP_NOT: u8 = 0x91;
+    const OP_HASH160: u8 = 0xa9;
+    const OP_CHECKSIG: u8 = 0xac;
+    const OP_CHECKSIGVERIFY: u8 = 0xad;
+    const OP_CHECKMULTISIG: u8 = 0xae;
+    const OP_CHECKMULTISIGVERIFY: u8 = 0xaf;
+
+    /// A push of a well-formed DER signature with `hash_type`, which the null checker
+    /// rejects.
+    fn sig(hash_type: u8) -> Vec<u8> {
+        let mut der = const_hex::decode(
+            "304502207fa7a6d1e0ee81132a269ad84e68d695483745cde8b541e3bf630749894e342a022100c1f7ab20e13e22fb95281a870f3dcf38d782e53023ee313d741ad0cfbc0c5090",
+        )
+        .unwrap();
+        der.push(hash_type);
+        let mut push = alloc::vec![u8::try_from(der.len()).unwrap()];
+        push.extend_from_slice(&der);
+        push
+    }
+
+    fn eval(sig: Vec<u8>, pub_key: Vec<u8>, flags: Flags) -> Result<bool, script::Error> {
+        script::Raw::from_raw_parts(sig, pub_key)
+            .eval(flags, &NullSignatureChecker())
+            .map_err(|(_, e)| e)
+    }
+
+    fn is_not_all(result: Result<bool, script::Error>) -> bool {
+        matches!(
+            result,
+            Err(script::Error::Interpreter(_, Error::SigHashNotAll))
+        )
+    }
+
+    fn is_verify_failure(result: Result<bool, script::Error>) -> bool {
+        matches!(result, Err(script::Error::Interpreter(_, Error::Verify)))
+    }
+
+    /// A push of `data`, which must be shorter than `OP_PUSHDATA1` needs.
+    fn push(data: &[u8]) -> Vec<u8> {
+        [&[u8::try_from(data.len()).unwrap()][..], data].concat()
+    }
+
+    /// `<sig> <bad pubkey> CHECKSIG NOT` succeeds because the check fails; the hash type
+    /// rule applies anyway, since the signature was supplied to `CHECKSIG`.
+    #[test]
+    fn checksig_rejects_other_hash_types_even_when_unchecked() {
+        let pub_key = alloc::vec![1, 0x00, OP_CHECKSIG, OP_NOT];
+        for hash_type in [0x02, 0x03, 0x81, 0x00] {
+            assert_eq!(
+                eval(sig(hash_type), pub_key.clone(), Flags::empty()),
+                Ok(true)
+            );
+            assert!(is_not_all(eval(
+                sig(hash_type),
+                pub_key.clone(),
+                Flags::SigHashAllOnly
+            )));
+        }
+        assert_eq!(
+            eval(sig(0x01), pub_key.clone(), Flags::SigHashAllOnly),
+            Ok(true)
+        );
+        // An empty signature carries no hash type.
+        assert_eq!(
+            eval(alloc::vec![OP_0], pub_key, Flags::SigHashAllOnly),
+            Ok(true)
+        );
+    }
+
+    /// In a 2-of-2 `CHECKMULTISIG` whose first check fails, the second signature is never
+    /// checked, but it was still supplied.
+    #[test]
+    fn checkmultisig_checks_every_supplied_signature() {
+        let pub_key = alloc::vec![OP_2, 1, 0x00, 1, 0x00, OP_2, OP_CHECKMULTISIG, OP_NOT];
+        let sigs = |second: u8| [alloc::vec![OP_0], sig(0x01), sig(second)].concat();
+        assert_eq!(eval(sigs(0x81), pub_key.clone(), Flags::empty()), Ok(true));
+        assert!(is_not_all(eval(
+            sigs(0x81),
+            pub_key.clone(),
+            Flags::SigHashAllOnly
+        )));
+        assert_eq!(eval(sigs(0x01), pub_key, Flags::SigHashAllOnly), Ok(true));
+    }
+
+    /// `CHECKSIGVERIFY` applies the rule before it verifies, so a signature with another
+    /// hash type fails with `SigHashNotAll` rather than with the failed verification.
+    #[test]
+    fn checksigverify_rejects_other_hash_types() {
+        let pub_key = alloc::vec![1, 0x00, OP_CHECKSIGVERIFY, OP_1];
+        assert!(is_verify_failure(eval(
+            sig(0x81),
+            pub_key.clone(),
+            Flags::empty()
+        )));
+        assert!(is_not_all(eval(
+            sig(0x81),
+            pub_key.clone(),
+            Flags::SigHashAllOnly
+        )));
+        assert!(is_verify_failure(eval(
+            sig(0x01),
+            pub_key,
+            Flags::SigHashAllOnly
+        )));
+    }
+
+    #[test]
+    fn checkmultisigverify_rejects_other_hash_types() {
+        let pub_key = alloc::vec![OP_1, 1, 0x00, OP_1, OP_CHECKMULTISIGVERIFY, OP_1];
+        let sigs = |hash_type: u8| [alloc::vec![OP_0], sig(hash_type)].concat();
+        assert!(is_verify_failure(eval(
+            sigs(0x82),
+            pub_key.clone(),
+            Flags::empty()
+        )));
+        assert!(is_not_all(eval(
+            sigs(0x82),
+            pub_key.clone(),
+            Flags::SigHashAllOnly
+        )));
+        assert!(is_verify_failure(eval(
+            sigs(0x01),
+            pub_key,
+            Flags::SigHashAllOnly
+        )));
+    }
+
+    /// The `CHECKMULTISIG` dummy element is not a signature, so its last byte is not a
+    /// hash type.
+    #[test]
+    fn checkmultisig_does_not_check_the_dummy_element() {
+        let pub_key = alloc::vec![OP_1, 1, 0x00, OP_1, OP_CHECKMULTISIG, OP_NOT];
+        let sigs = [sig(0x81), alloc::vec![OP_0]].concat();
+        assert_eq!(eval(sigs, pub_key, Flags::SigHashAllOnly), Ok(true));
+    }
+
+    /// The rule applies to the signatures checked by a P2SH redeem script, which only runs
+    /// under `P2SH`.
+    #[test]
+    fn p2sh_redeem_script_signatures_are_checked() {
+        use ripemd::{Digest, Ripemd160};
+        use sha2::Sha256;
+
+        let redeem = alloc::vec![1, 0x00, OP_CHECKSIG, OP_NOT];
+        let script_sig = [sig(0x81), push(&redeem)].concat();
+        let pub_key = [
+            &[OP_HASH160][..],
+            &push(&Ripemd160::digest(Sha256::digest(&redeem))),
+            &[OP_EQUAL],
+        ]
+        .concat();
+        assert_eq!(
+            eval(script_sig.clone(), pub_key.clone(), Flags::P2SH),
+            Ok(true)
+        );
+        assert_eq!(
+            eval(script_sig.clone(), pub_key.clone(), Flags::SigHashAllOnly),
+            Ok(true)
+        );
+        assert!(is_not_all(eval(
+            script_sig,
+            pub_key,
+            Flags::P2SH | Flags::SigHashAllOnly
+        )));
+    }
+
+    /// A signature is only supplied to a checksig operation that executes: in an
+    /// `OP_IF` branch that is not taken, the operation does not run.
+    #[test]
+    fn signatures_in_unexecuted_branches_are_not_checked() {
+        let branch =
+            |condition: u8| alloc::vec![condition, OP_IF, 1, 0x00, OP_CHECKSIG, OP_NOT, OP_ENDIF];
+        assert_eq!(
+            eval(sig(0x81), branch(OP_0), Flags::SigHashAllOnly),
+            Ok(true)
+        );
+        assert!(is_not_all(eval(
+            sig(0x81),
+            branch(OP_1),
+            Flags::SigHashAllOnly
+        )));
+    }
+
+    #[test]
+    fn code_is_unaffected_without_checksig() {
+        let pub_key = Code(alloc::vec![OP_NOT]);
+        assert_eq!(
+            eval(alloc::vec![OP_0], pub_key.0, Flags::SigHashAllOnly),
+            Ok(true)
+        );
+    }
+}
+
+#[cfg(test)]
+mod stack_payload_tests {
+    use alloc::{vec, vec::Vec};
+
+    use super::Stack;
+
+    /// Asserts that the running payload total equals the sum of the items' lengths.
+    fn assert_exact(stack: &Stack<Vec<u8>>) {
+        assert_eq!(
+            stack.payload_bytes,
+            stack.iter().map(Vec::len).sum::<usize>()
+        );
+    }
+
+    /// Every method that adds, removes or replaces an item keeps the total exact.
+    #[test]
+    fn payload_total_tracks_every_change() {
+        let mut stack = Stack::new();
+        for len in [3, 0, 7, 1, 5] {
+            stack.push(vec![0; len]);
+            assert_exact(&stack);
+        }
+        stack.repush(2).unwrap();
+        assert_exact(&stack);
+        stack.move_to_top(4).unwrap();
+        assert_exact(&stack);
+        stack.rinsert(3, vec![0; 11]).unwrap();
+        assert_exact(&stack);
+        stack.rremove(1).unwrap();
+        assert_exact(&stack);
+        stack.unop(|item| Ok(vec![0; item.len() + 2])).unwrap();
+        assert_exact(&stack);
+        stack.binop(|a, b| Ok([a, b].concat())).unwrap();
+        assert_exact(&stack);
+        let (last, rest) = stack.split_last().unwrap();
+        assert_eq!(rest.payload_bytes + last.len(), stack.payload_bytes);
+        assert_exact(&rest);
+        while stack.len() > 0 {
+            stack.pop().unwrap();
+            assert_exact(&stack);
+        }
+        assert_eq!(stack.payload_bytes, 0);
     }
 }

@@ -10,6 +10,155 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-10
+
+### Added
+
+- Added `interpreter::Error::Pq160BitHash`, which a post-quantum script
+  returns when it contains `OP_RIPEMD160`, `OP_SHA1` or `OP_HASH160`
+  ([#854](https://github.com/zakura-core/common/pull/854)).
+- Added `interpreter::Error::PqCopyOpcode`, which a post-quantum script
+  returns when it contains `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`,
+  `OP_PICK` or `OP_TUCK`
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- Added `pq::check_body`, which refuses a post-quantum body that every
+  spend would reject before running it: one past the size bound, one that
+  does not parse, and one containing an opcode that is invalid anywhere in a
+  post-quantum script
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- Added `interpreter::Error::PqDupSize`, which a post-quantum script returns
+  when an executed `OP_DUP` or `OP_IFDUP` finds an item longer than 520 bytes
+  ([#856](https://github.com/zakura-core/common/pull/856)).
+- Added `interpreter::Error::PqOperandSize`, which a post-quantum script
+  returns when an executed `OP_SHA256`, `OP_HASH256`, `OP_EQUAL`,
+  `OP_EQUALVERIFY` or `OP_VERIFY` reads an item longer than 520 bytes
+  ([#857](https://github.com/zakura-core/common/pull/857)).
+
+### Changed
+
+- A post-quantum script that contains `OP_RIPEMD160`, `OP_SHA1` or
+  `OP_HASH160` as an opcode is invalid, whether or not the opcode executes.
+  Legacy scripts keep all three opcodes, and post-quantum scripts keep
+  `OP_SHA256` and `OP_HASH256`. This is a consensus change
+  ([#854](https://github.com/zakura-core/common/pull/854)).
+- A post-quantum script that contains `OP_2DUP`, `OP_3DUP`, `OP_OVER`,
+  `OP_2OVER`, `OP_PICK` or `OP_TUCK` as an opcode is invalid, whether or
+  not the opcode executes. `OP_DUP` and `OP_IFDUP` remain the only opcodes
+  that copy a stack item in a post-quantum script. Legacy scripts keep all
+  eight opcodes. This is a consensus change, made in place because
+  post-quantum outputs are not yet active on any network
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- In a post-quantum script, an executed `OP_DUP` or `OP_IFDUP` fails when
+  the item on top of the stack is longer than 520 bytes, the legacy
+  stack-element limit; `OP_IFDUP` fails on such an item even when it is
+  false. A script can still push and consume a signature-sized argument
+  directly. Legacy scripts are unchanged. This is a consensus change, made
+  in place because post-quantum outputs are not yet active on any network
+  ([#856](https://github.com/zakura-core/common/pull/856)).
+- In a post-quantum script, an executed `OP_SHA256`, `OP_HASH256`,
+  `OP_EQUAL`, `OP_EQUALVERIFY` or `OP_VERIFY` fails when an item it reads is
+  longer than 520 bytes, the legacy stack-element limit. `OP_SIZE` is
+  unchanged. Legacy scripts are unchanged. This is a consensus change
+  ([#857](https://github.com/zakura-core/common/pull/857)).
+- In a post-quantum script, an executed `OP_SWAP`, `OP_ROT`, `OP_2SWAP` or
+  `OP_2ROT` fails when any item whose position it changes is longer than
+  520 bytes, the legacy stack-element limit, with
+  `interpreter::Error::PqOperandSize`. Legacy scripts are unchanged. This is
+  a consensus change
+  ([#858](https://github.com/zakura-core/common/pull/858)).
+- The message of `interpreter::Error::PqOperandSize` no longer lists opcode
+  names; the error already carries the opcode that failed
+  ([#858](https://github.com/zakura-core/common/pull/858)).
+- In a post-quantum script, an executed `OP_ROLL n` fails when any of the
+  `n + 1` items it moves is longer than 520 bytes, the legacy stack-element
+  limit, with `interpreter::Error::PqOperandSize`. `OP_0 OP_ROLL` moves
+  nothing and is not checked. Legacy scripts are unchanged. This is a consensus change
+  ([#859](https://github.com/zakura-core/common/pull/859)).
+- PQ signature opcodes pass the complete signature argument to the checker. The largest argument is 7,812 bytes ([#865](https://github.com/zakura-core/common/pull/865)).
+
+## [0.0.4-alpha.3] - 2026-12-06
+
+### Changed
+
+- Reduced the maximum serialized post-quantum input script from 512 KiB to
+  170 KiB (174,080 bytes), including all arguments and the pushed script body
+  ([#815](https://github.com/zakura-core/common/pull/815),
+  [#822](https://github.com/zakura-core/common/pull/822)).
+
+## [0.0.4-alpha.2] - 2026-12-05
+
+### Added
+
+- Added `pq::MAX_INPUT_CHECKS`, the most signature checks with a non-empty
+  signature one post-quantum input may run
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
+### Changed
+
+- `pq::CheckBudget::new` now caps a budget at `pq::MAX_INPUT_CHECKS` checks,
+  however large the input script, as the draft post-quantum transparent ZIP
+  requires. A spend that runs more is invalid
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed the post-quantum opcodes `pq::OP_CHECKBONSAISIG`,
+  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD` to
+  `pq::OP_CHECKPQSIG`, `pq::OP_CHECKPQSIGVERIFY` and `pq::OP_CHECKPQSIGADD`;
+  their byte values are unchanged
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed the post-quantum size limits `pq::MAX_PUSH_BYTES`,
+  `pq::MAX_INPUT_BYTES` and `pq::MAX_SCRIPT_BYTES` to
+  `pq::MAX_ARGUMENT_BYTES`, `pq::MAX_INPUT_SCRIPT_BYTES` and
+  `pq::MAX_BODY_BYTES`; their values are unchanged
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed `pq::SpendingInput::redeem_script` to `pq::SpendingInput::body`, and
+  `pq::Error::MissingScript` to `pq::Error::MissingBody`
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
+## [0.0.4-alpha.1] - 2026-12-05
+
+### Added
+
+- Added the `pq` module, which evaluates the scripts that spend post-quantum
+  transparent outputs: `pq::eval_script`, `pq::SpendingInput`,
+  `pq::CheckBudget`, the `pq::SignatureChecker` trait, `pq::Error`,
+  `pq::signature_check_count`, the opcodes `pq::OP_CHECKBONSAISIG`,
+  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD`, the hash type
+  `pq::SIGHASH_ALL`, and the size limits `pq::MAX_INPUT_BYTES`,
+  `pq::MAX_PUSH_BYTES`, `pq::MAX_STACK_BYTES` and `pq::MAX_SCRIPT_BYTES`
+  ([#789](https://github.com/zakura-core/common/pull/789)).
+- `interpreter::CallbackTransactionSignatureChecker` no longer needs the
+  `signature-validation` feature, and has an inherent `check_lock_time` that
+  checkers for other signature schemes can reuse
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+
+### Changed
+
+- `interpreter::Error` has the new variants `StackBytes`, `PqLegacyCheckSig`,
+  `PqMultisig`, `PqCheckBudget`, `PqNullFail` and
+  `PqMinimalIf` for post-quantum spends
+  ([#789](https://github.com/zakura-core/common/pull/789)).
+- `interpreter::Error` has the new variant `PqSignatureSize`, for Bonsai spends
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+
+## [0.0.3-rc.1] - 2026-11-29
+
+### Added
+
+- Added `interpreter::Flags::SigHashAllOnly` and `interpreter::Error::SigHashNotAll`.
+  Under the flag, every nonempty signature passed to `OP_CHECKSIG`,
+  `OP_CHECKSIGVERIFY`, `OP_CHECKMULTISIG`, or `OP_CHECKMULTISIGVERIFY` must use
+  `SIGHASH_ALL`, including signatures the operation does not go on to check.
+  This is the ZIP 248 rule for transparent inputs signed with sighash
+  variant 0. `Error` is exhaustive, so the new variant breaks exhaustive
+  matches ([#752](https://github.com/zakura-core/common/pull/752)).
+
+## [0.0.2] - 2026-11-13
+
+### Changed
+
+- Replaced the `hex` dependency with `const-hex`; script ASM and descriptor
+  key rendering now hex-encode without per-byte string formatting
+  ([#742](https://github.com/zakura-core/common/pull/742)).
+
 ## [0.0.1] - 2026-10-31
 
 ### Added

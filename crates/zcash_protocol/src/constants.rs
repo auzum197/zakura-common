@@ -41,6 +41,12 @@ pub const V6_TX_VERSION: u32 = 6;
 /// The version group ID for Zcash v6 transactions.
 pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
 
+/// Transaction version 7, the extensible transaction format specified in
+/// [ZIP 248](https://zips.z.cash/zip-0248).
+pub const V7_TX_VERSION: u32 = 7;
+/// The version group ID for Zcash v7 transactions (`SHA-256("zip248")[..4]` big-endian).
+pub const V7_VERSION_GROUP_ID: u32 = 0x8787_A320;
+
 /// The maximum size in bytes of a Zcash block, and therefore the maximum size of any single
 /// transaction within one.
 ///

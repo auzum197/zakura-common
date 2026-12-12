@@ -10,6 +10,85 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-10
+
+### Changed
+
+- `UnifiedAddress::encode_revision` and `to_zcash_address_revision` return
+  `UnifiedEncodingError::NotRepresentable` for an address with a post-quantum
+  receiver at Revision 0
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- A Unified Address with a post-quantum receiver and an unknown receiver now
+  decodes, keeps the unknown receiver and re-encodes to the same string.
+  `UnifiedAddress::with_pq_transparent_receiver` still rejects an address that
+  holds an unknown receiver
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- A wallet that decodes a Revision 2 address whose unfamiliar receivers leave
+  its prefix ambiguous retains the original prefix when encoding it again,
+  even when Revision 0 could represent its items. A pruned address with an
+  unfamiliar receiver and an expiry compares equal after encoding and decoding
+  ([#876](https://github.com/zakura-core/common/pull/876)).
+
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Changed
+
+- Unified Addresses with a post-quantum receiver encode it in the 33-byte
+  form, and decode receivers of schemes this crate does not know
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+
+## [7.0.0-alpha.2] - 2026-12-05
+
+### Added
+
+- Added `UnifiedAddress::with_pq_transparent_receiver`, which checks the Bonsai
+  companion rule, and `has_pq_transparent` and `pq_transparent`.
+  `prune_retaining` keeps the receiver when the requested typecodes include it.
+  `Address::can_receive_as` doesn't count it as a transparent receiver until an
+  output paying it can be built ([#792](https://github.com/zakura-core/common/pull/792)).
+- Added `UnifiedAddress::from_pq_transparent_receiver`, which builds an address
+  whose only receiver is a post-quantum one, with optional Address Expiry. It
+  encodes only at ZIP 316 Revision 2, as a `tu` address
+  ([#793](https://github.com/zakura-core/common/pull/793)).
+
+### Changed
+
+- `UnifiedAddress::encode`, `UnifiedAddress::to_zcash_address`,
+  `Address::encode` and `Address::to_zcash_address` encode an address with a
+  post-quantum receiver at ZIP 316 Revision 2, as a `tu` address, and keep
+  preferring Revision 0 for every other address
+  ([#792](https://github.com/zakura-core/common/pull/792)).
+
+## [7.0.0-alpha.1] - 2026-12-05
+
+### Added
+
+- Added `UnifiedAddress::prune_retaining`, transparent-only Unified Addresses
+  for keys without shielded items, P2SH receivers derived from P2SH viewing
+  key items, and the `constants` module of key encoding prefixes, ported from
+  upstream `zcash_keys` 0.17.0
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
+### Changed
+
+- **Breaking:** Unified Addresses and viewing keys carry ZIP 316 metadata
+  items, encode at the most compatible ZIP 316 revision, and encode every
+  receiver they hold ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** the transparent component of `UnifiedFullViewingKey` and
+  `UnifiedIncomingViewingKey` is one optional sum over a P2PKH key and a P2SH
+  wallet policy ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** `address::Address` boxes its large variants
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** `AddressGenerationError::ShieldedReceiverRequired` is renamed
+  `NoSatisfiableReceiver`
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
+### Deprecated
+
+- `UnifiedFullViewingKey::transparent` and
+  `UnifiedIncomingViewingKey::transparent` are deprecated in favor of `p2pkh`
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
 ## [5.0.0] - 2026-11-02
 
 ### Added
