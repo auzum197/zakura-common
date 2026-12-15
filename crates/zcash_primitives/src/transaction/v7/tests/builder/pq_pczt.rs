@@ -34,8 +34,8 @@ use crate::transaction::{
     builder::{Builder, PcztEffects, PcztParts, PqSignatureError, PqSigningRequest},
     fees::zip317,
     pq::pczt::{
-        Bundle, Input, KeyOrigin, KeyTree, Output, PQ_THRESHOLD_SCRIPT_TYPE, ParseError,
-        PaymentOutputKind, SignerError, SpendFinalizerError, TxExtractorError,
+        Bundle, Input, KeyOrigin, Output, PQ_THRESHOLD_SCRIPT_TYPE, ParseError, PaymentOutputKind,
+        SignerError, SpendFinalizerError, TxExtractorError,
     },
     sighash::{SignableInput, V7SignatureHashes},
     v7::{PqTxOut, V7Fields, ValueDeltas},
@@ -101,6 +101,20 @@ fn builder_paying(
     with_transparent: bool,
     legacy: Option<(TransparentAddress, Zatoshis)>,
 ) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
+    builder_with_fee(
+        pq_inputs,
+        with_transparent,
+        legacy,
+        &zip317::FeeRule::standard(),
+    )
+}
+
+fn builder_with_fee(
+    pq_inputs: usize,
+    with_transparent: bool,
+    legacy: Option<(TransparentAddress, Zatoshis)>,
+    rule: &impl crate::transaction::fees::FeeRule<Error: core::fmt::Debug>,
+) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
     let mut signing_set = TransparentSigningSet::new();
     let mut builder = Builder::new(network(), NU8.into(), standard(None));
     let mut transparent_coins = Vec::new();
@@ -140,7 +154,7 @@ fn builder_paying(
         None => 0,
     };
     #[allow(deprecated)]
-    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    let fee = builder.get_fee(rule).unwrap();
     let spent_value = transparent_coins
         .iter()
         .map(TxOut::value)
@@ -378,10 +392,8 @@ const BONSAI_SCHEME: u8 = 1;
 fn key_origin(index: u32) -> KeyOrigin {
     KeyOrigin::new(
         [0xf0; 32],
-        TEST_COIN_TYPE,
-        0,
-        KeyTree::SingleKey { scope: 0 },
-        index,
+        333,
+        alloc::vec![TEST_COIN_TYPE, 0, 0, index],
         BONSAI_SCHEME,
         0,
     )
@@ -948,84 +960,62 @@ fn parsing_preserves_unusable_input_and_output_key_origins() {
     for (coin_type, account, index, scope, mode) in [(0, 0, 0, 0, 0), (LAST, LAST, LAST, 1, 1)] {
         parse(KeyOrigin::new(
             [0xf0; 32],
-            coin_type,
-            account,
-            KeyTree::SingleKey { scope },
-            index,
+            333,
+            alloc::vec![coin_type, account, scope, index],
             BONSAI_SCHEME,
             mode,
         ));
     }
     for bad in [
+        KeyOrigin::new([0xf0; 32], 333, alloc::vec![], BONSAI_SCHEME, 0),
         KeyOrigin::new(
             [0xf0; 32],
-            LAST + 1,
-            0,
-            KeyTree::SingleKey { scope: 0 },
-            0,
+            48,
+            alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 1, 9],
             BONSAI_SCHEME,
             0,
         ),
         KeyOrigin::new(
             [0xf0; 32],
-            TEST_COIN_TYPE,
-            LAST + 1,
-            KeyTree::SingleKey { scope: 0 },
-            0,
+            333,
+            alloc::vec![LAST + 1, 0, 0, 0],
             BONSAI_SCHEME,
             0,
         ),
         KeyOrigin::new(
             [0xf0; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 0 },
-            LAST + 1,
+            333,
+            alloc::vec![TEST_COIN_TYPE, LAST + 1, 0, 0],
             BONSAI_SCHEME,
             0,
         ),
         KeyOrigin::new(
             [0xf0; 32],
-            TEST_COIN_TYPE,
-            u32::MAX,
-            KeyTree::SingleKey { scope: 0 },
-            u32::MAX,
+            333,
+            alloc::vec![TEST_COIN_TYPE, 0, 0, LAST + 1],
             BONSAI_SCHEME,
             0,
         ),
         KeyOrigin::new(
             [0xf0; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 2 },
-            0,
+            333,
+            alloc::vec![TEST_COIN_TYPE, u32::MAX, 0, u32::MAX],
             BONSAI_SCHEME,
             0,
         ),
         KeyOrigin::new(
             [0xf0; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 0 },
-            0,
-            0,
+            333,
+            alloc::vec![TEST_COIN_TYPE, 0, 2, 0],
+            BONSAI_SCHEME,
             0,
         ),
+        KeyOrigin::new([0xf0; 32], 333, alloc::vec![TEST_COIN_TYPE, 0, 0, 0], 0, 0),
+        KeyOrigin::new([0xf0; 32], 333, alloc::vec![TEST_COIN_TYPE, 0, 0, 0], 2, 0),
         KeyOrigin::new(
             [0xf0; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 0 },
-            0,
-            2,
-            0,
-        ),
-        KeyOrigin::new(
-            [0xf0; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 0 },
-            0,
+            333,
+            alloc::vec![TEST_COIN_TYPE, 0, 0, 0],
             BONSAI_SCHEME,
             2,
         ),
@@ -1152,10 +1142,8 @@ fn the_section_round_trips_through_the_parsers() {
                 &change_pk,
                 KeyOrigin::new(
                     [0xf0; 32],
-                    TEST_COIN_TYPE,
-                    0,
-                    KeyTree::SingleKey { scope: 1 },
-                    99,
+                    333,
+                    alloc::vec![TEST_COIN_TYPE, 0, 1, 99],
                     BONSAI_SCHEME,
                     0,
                 ),
@@ -1169,24 +1157,18 @@ fn the_section_round_trips_through_the_parsers() {
                 .values()
                 .next()
                 .unwrap()
-                .tree(),
-            KeyTree::SingleKey { scope: 0 }
+                .path(),
+            key_origin(1).path()
         );
         let output_origin = reparsed.outputs()[0].key_origins().get(&change_pk).unwrap();
         assert_eq!(
-            (
-                output_origin.coin_type(),
-                output_origin.tree(),
-                output_origin.index(),
-                output_origin.scheme(),
-                output_origin.mode(),
-            ),
-            (
-                TEST_COIN_TYPE,
-                KeyTree::SingleKey { scope: 1 },
-                99,
+            output_origin,
+            &KeyOrigin::new(
+                [0xf0; 32],
+                333,
+                alloc::vec![TEST_COIN_TYPE, 0, 1, 99],
                 BONSAI_SCHEME,
-                0,
+                0
             )
         );
         assert_eq!(reparsed.outputs()[0].body(), Some(change_body.as_slice()));
@@ -1517,6 +1499,38 @@ fn both_finalizers_reject_an_outpoint_shared_by_legacy_and_pq() {
 }
 
 #[test]
+fn updater_checks_the_full_path_before_replacing_an_origin() {
+    let (mut parts, _) = pczt(1, false);
+    let input = &mut parts.pq_transparent.as_mut().unwrap().inputs_mut()[0];
+    let key = input.single_key_public_key().unwrap().to_vec();
+    let origin = |zip, path| KeyOrigin::new([0; 32], zip, path, BONSAI_SCHEME, 0);
+    for path in [alloc::vec![1, 9], alloc::vec![1, 2, 3, 4, 5, 6, 7, 8]] {
+        let valid = origin(12345, path);
+        input.set_key_origin(&key, valid.clone()).unwrap();
+        assert_eq!(input.key_origins()[&key], valid);
+    }
+    let previous = input.key_origins().clone();
+    for invalid in [
+        origin(12345, alloc::vec![]),
+        origin(12345, alloc::vec![1]),
+        origin(12345, alloc::vec![1; 9]),
+        origin(12345, alloc::vec![1, 0, 0, 0, 1 << 31, 0]),
+        origin(333, alloc::vec![1, 0, 0]),
+        origin(333, alloc::vec![1, 0, 0, 0, 9]),
+        origin(333, alloc::vec![1, 0, 2, 9]),
+        origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 9]),
+        origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 1, 9]),
+        origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 0, 9, 0]),
+    ] {
+        assert_eq!(
+            input.set_key_origin(&key, invalid),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        assert_eq!(input.key_origins(), &previous);
+    }
+}
+
+#[test]
 fn key_origin_updates_preserve_the_previous_value_on_error() {
     let (mut parts, _) = pczt(1, false);
     let bundle = parts.pq_transparent.as_mut().unwrap();
@@ -1525,10 +1539,8 @@ fn key_origin_updates_preserve_the_previous_value_on_error() {
     let last = (1 << 31) - 1;
     let valid = KeyOrigin::new(
         [0; 32],
-        last,
-        last,
-        KeyTree::SingleKey { scope: 1 },
-        last,
+        333,
+        alloc::vec![last, last, 1, last],
         BONSAI_SCHEME,
         0,
     );
@@ -1546,10 +1558,8 @@ fn key_origin_updates_preserve_the_previous_value_on_error() {
     ] {
         let invalid = KeyOrigin::new(
             [0; 32],
-            coin_type,
-            account,
-            KeyTree::SingleKey { scope: 0 },
-            index,
+            333,
+            alloc::vec![coin_type, account, 0, index],
             BONSAI_SCHEME,
             0,
         );
@@ -2089,10 +2099,8 @@ mod threshold {
         let outsider = public_key(SEEDS[0]);
         let origin = KeyOrigin::new(
             [0xf0; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::THRESHOLD,
-            0,
+            48,
+            alloc::vec![TEST_COIN_TYPE, 0, PQ_THRESHOLD_SCRIPT_TYPE, 0, 0],
             BONSAI_SCHEME,
             0,
         );
@@ -2144,17 +2152,14 @@ mod threshold {
     fn threshold_origin(seed: u8, index: u32) -> KeyOrigin {
         KeyOrigin::new(
             fingerprint(seed),
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::THRESHOLD,
-            index,
+            48,
+            alloc::vec![TEST_COIN_TYPE, 0, PQ_THRESHOLD_SCRIPT_TYPE, 0, index],
             BONSAI_SCHEME,
             0,
         )
     }
 
-    /// The fixed external level in ZIP 48 is implicit. The origin still carries the
-    /// script type and the address index independently.
+    /// Derive directly from the recorded ZIP 48 path, including the change level.
     #[test]
     fn zip48_origin_preserves_script_type_and_nonzero_address_index() {
         use zip32::{
@@ -2164,18 +2169,17 @@ mod threshold {
 
         let origin = threshold_origin(COSIGNERS[0], 9);
         let tag = [origin.scheme(), origin.mode()];
-        let path = [
-            PathElement::new(ChildIndex::hardened(origin.coin_type()), &[]),
-            PathElement::new(ChildIndex::hardened(origin.account()), &[]),
-            PathElement::new(ChildIndex::hardened(origin.tree().branch()), &[]),
-            PathElement::new(ChildIndex::hardened(0), &[]),
-            PathElement::new(ChildIndex::hardened(origin.index()), &tag),
-        ];
+        let (&index, prefix) = origin.path().split_last().unwrap();
+        let mut path: Vec<_> = prefix
+            .iter()
+            .map(|&i| PathElement::new(ChildIndex::hardened(i), &[]))
+            .collect();
+        path.push(PathElement::new(ChildIndex::hardened(index), &tag));
         let seed: Vec<u8> = (0..32).collect();
         let material = cryptovalue_from_subpath(
             b"Zcash PQ transparent keys",
             &seed,
-            origin.tree().zip_number().try_into().unwrap(),
+            origin.zip_number().try_into().unwrap(),
             &path,
         )
         .unwrap();
@@ -2195,8 +2199,8 @@ mod threshold {
     /// address index is its key in the threshold, and every other origin gives another key,
     /// as a real derivation does.
     fn derive(seed: u8, origin: &KeyOrigin) -> u8 {
-        match origin.tree() {
-            KeyTree::Threshold { .. } if origin.index() == ADDRESS_INDEX => seed,
+        match (origin.zip_number(), origin.path()) {
+            (48, [_, _, PQ_THRESHOLD_SCRIPT_TYPE, 0, ADDRESS_INDEX]) => seed,
             _ => seed + 100,
         }
     }
@@ -2273,12 +2277,16 @@ mod threshold {
             .clone();
         assert_eq!(origins.len(), 3);
         for origin in origins.values() {
-            assert_eq!(origin.tree().zip_number(), 48);
+            assert_eq!(origin.zip_number(), 48);
             assert_eq!(
-                origin.tree(),
-                KeyTree::Threshold {
-                    script_type: PQ_THRESHOLD_SCRIPT_TYPE
-                }
+                origin.path(),
+                &[
+                    TEST_COIN_TYPE,
+                    0,
+                    PQ_THRESHOLD_SCRIPT_TYPE,
+                    0,
+                    ADDRESS_INDEX
+                ]
             );
         }
 
@@ -2341,20 +2349,16 @@ mod threshold {
         let alice_origin = threshold_origin(alice, ADDRESS_INDEX);
         let bob_origin = KeyOrigin::new(
             fingerprint(bob),
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::from_parts(333, 0),
-            ADDRESS_INDEX,
+            333,
+            alloc::vec![TEST_COIN_TYPE, 0, 0, ADDRESS_INDEX],
             BONSAI_SCHEME,
             0,
         );
         // Use Alice's fingerprint so only the unsupported ZIP prevents a signing request.
         let foreign = KeyOrigin::new(
             fingerprint(alice),
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::from_parts(12345, 17),
-            ADDRESS_INDEX,
+            12345,
+            alloc::vec![TEST_COIN_TYPE, 0, 17, 18, 19, 20, 21, ADDRESS_INDEX],
             BONSAI_SCHEME,
             0,
         );
@@ -2379,10 +2383,9 @@ mod threshold {
         let tx = effects(&parts);
         let bundle = parts.pq_transparent.as_mut().unwrap();
         assert_eq!(bundle.inputs()[0].key_origins(), &expected);
-        let foreign_tree = expected[&public_key(carol)].tree();
         assert_eq!(
-            (foreign_tree.zip_number(), foreign_tree.branch()),
-            (12345, 17)
+            expected[&public_key(carol)].path(),
+            &[TEST_COIN_TYPE, 0, 17, 18, 19, 20, 21, ADDRESS_INDEX]
         );
         for (seed, zip) in [(alice, 48), (bob, 333)] {
             let mut calls = 0;
@@ -2392,7 +2395,7 @@ mod threshold {
                     &fingerprint(seed),
                     TEST_COIN_TYPE,
                     |request, origin| {
-                        assert_eq!(origin.tree().zip_number(), zip);
+                        assert_eq!(origin.zip_number(), zip);
                         assert_eq!(request.public_key(), public_key(seed));
                         calls += 1;
                         Ok::<_, Infallible>(Some(bonsai_sign(seed, request)))
@@ -2417,12 +2420,14 @@ mod threshold {
         // ZIP 48 defines one script type for PQ threshold keys.
         let other_script_type = KeyOrigin::new(
             fingerprint(COSIGNERS[0]),
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::Threshold {
-                script_type: PQ_THRESHOLD_SCRIPT_TYPE + 1,
-            },
-            ADDRESS_INDEX,
+            48,
+            alloc::vec![
+                TEST_COIN_TYPE,
+                0,
+                PQ_THRESHOLD_SCRIPT_TYPE + 1,
+                0,
+                ADDRESS_INDEX,
+            ],
             BONSAI_SCHEME,
             0,
         );
@@ -2510,10 +2515,8 @@ mod threshold {
         let zip48 = threshold_origin(COSIGNERS[0], ADDRESS_INDEX);
         let zip333 = KeyOrigin::new(
             fingerprint(COSIGNERS[0]),
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 1 },
-            ADDRESS_INDEX,
+            333,
+            alloc::vec![TEST_COIN_TYPE, 0, 1, ADDRESS_INDEX],
             BONSAI_SCHEME,
             0,
         );
@@ -3090,10 +3093,8 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
                 key.clone(),
                 KeyOrigin::new(
                     [0x11; 32],
-                    TEST_COIN_TYPE,
-                    0,
-                    KeyTree::THRESHOLD,
-                    i as u32,
+                    48,
+                    alloc::vec![TEST_COIN_TYPE, 0, PQ_THRESHOLD_SCRIPT_TYPE, 0, i as u32],
                     BONSAI_SCHEME,
                     0,
                 ),
@@ -3128,10 +3129,8 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
         key_with_id(n as u16),
         KeyOrigin::new(
             [0x11; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::THRESHOLD,
-            n as u32,
+            48,
+            alloc::vec![TEST_COIN_TYPE, 0, PQ_THRESHOLD_SCRIPT_TYPE, 0, n as u32],
             BONSAI_SCHEME,
             0,
         ),
@@ -3143,10 +3142,8 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
         keys[0].clone(),
         KeyOrigin::new(
             [0x11; 32],
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 0 },
-            0,
+            333,
+            alloc::vec![TEST_COIN_TYPE, 0, 0, 0],
             BONSAI_SCHEME,
             0,
         ),
@@ -3155,4 +3152,108 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
         parse(with_mixed_origins.clone()).unwrap().key_origins(),
         &with_mixed_origins
     );
+}
+
+// The stored signature commits to the original 250,000-zatoshi fee and change.
+// Keep that transaction independent of changes in fee policy.
+fn counter_fixture_fee() -> crate::transaction::fees::fixed::FeeRule {
+    crate::transaction::fees::fixed::FeeRule::non_standard(Zatoshis::const_from_u64(250_000))
+}
+
+fn counter_fixture_pczt() -> (PcztParts<LocalNetwork>, Spent) {
+    let rule = counter_fixture_fee();
+    let (builder, _, spent) = builder_with_fee(1, false, None, &rule);
+    let parts = builder
+        .build_for_pczt(StdRng::seed_from_u64(1), &rule)
+        .unwrap()
+        .pczt_parts;
+    (parts, spent)
+}
+
+// Generated with Bonsai RC3's second-counter-in-layer-0 test procedure for
+// builder(1, false), regular seed [3; 60], and the request's digest and ZcashT context.
+#[test]
+fn wallets_refuse_a_valid_signature_that_skips_the_first_counter() {
+    let signature = include_bytes!("second-counter.sig");
+    let rule = counter_fixture_fee();
+    let (builder, signing_set, _) = builder_with_fee(1, false, None, &rule);
+    let mut unsigned = builder
+        .build_for_pq_signing(
+            &signing_set,
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            &rule,
+        )
+        .unwrap();
+    let request = &unsigned.pq_signing_requests()[0];
+    let id = request.id();
+    bonsai::verify(
+        request.public_key(),
+        request.digest(),
+        request.signing_context(),
+        signature,
+    )
+    .unwrap();
+    let honest = bonsai_sign(SEEDS[0], request);
+
+    let (mut parts, _) = counter_fixture_pczt();
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let result = bundle.sign(&tx, |r| {
+        assert_eq!(r, request);
+        Ok::<_, Infallible>(Some(signature.to_vec()))
+    });
+    let applied = unsigned.apply_pq_signatures([(id, signature.to_vec())]);
+    assert_eq!(applied, Err(PqSignatureError::NonCanonical(id)));
+    assert_matches!(result, Err(SignerError::Signature(PqSignatureError::NonCanonical(got))) if got == id);
+    assert!(bundle.inputs()[0].partial_signatures().is_empty());
+
+    // A partial signature imported from another PCZT must not bypass the check.
+    let mut imported = bundle.clone();
+    set_single_signature(&mut imported.inputs[0], Some(signature.to_vec()));
+    assert_matches!(
+        imported.prepare_signing::<_, Infallible>(&tx),
+        Err(SignerError::InvalidExistingSignature(0))
+    );
+    assert_matches!(
+        imported.finalize_spends(&tx),
+        Err(SpendFinalizerError::MissingSignature(0))
+    );
+    assert!(imported.inputs()[0].input_script().is_none());
+
+    unsigned
+        .apply_pq_signatures([(id, honest.clone())])
+        .unwrap();
+    bundle
+        .sign(&tx, |_| Ok::<_, Infallible>(Some(honest.clone())))
+        .unwrap();
+    assert_eq!(
+        single_signature(&bundle.inputs()[0]),
+        Some(honest.as_slice())
+    );
+}
+
+#[test]
+fn an_existing_script_can_spend_with_a_later_qualifying_counter() {
+    let (mut parts, spent) = counter_fixture_pczt();
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let input = &mut bundle.inputs[0];
+    let script = script_sig_of(input, include_bytes!("second-counter.sig"));
+    input.input_script = Some(script.clone());
+    input.body = None;
+
+    // A peer already assembled the script. Only the spend rules apply.
+    *bundle = reparse(bundle);
+    bundle
+        .sign(&tx, |_| -> Result<_, Infallible> {
+            panic!("a finalized input needs no signature")
+        })
+        .unwrap();
+    bundle.finalize_spends(&tx).unwrap();
+    assert_eq!(bundle.inputs()[0].input_script(), Some(&script));
+    assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
 }

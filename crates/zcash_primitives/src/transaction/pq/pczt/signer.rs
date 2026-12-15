@@ -32,18 +32,17 @@ impl super::Bundle {
     /// removes `body` for parties that do not sign that input; any existing
     /// `partial_signatures` on it are still verified.
     ///
-    /// Every `input_script` an input already has, and every signature of an input without
-    /// one, must be valid under that digest, or this returns
-    /// [`SignerError::InvalidExistingSignature`]. Another Signer or a Spend Finalizer may
-    /// have written it, and the transaction would otherwise fail only at a validator.
+    /// Existing `input_script` values must pass spend verification. On inputs without
+    /// a script, each partial signature must verify and use the smallest qualifying
+    /// counters. Either failure returns [`SignerError::InvalidExistingSignature`].
     ///
     /// This checks `tx` against the section, verifies every existing signature and
     /// `input_script`, and computes the digest and request of every other input, before it
     /// calls `sign` for the first input. A section that this refuses costs no signature
     /// from any key.
     ///
-    /// Each signature must have the parameter set's length and verify against the
-    /// request, or this returns an error. An error leaves the section unchanged.
+    /// Each returned signature must verify against the request and use the smallest
+    /// qualifying counters. An error leaves the section unchanged.
     ///
     /// The wallet verifies ownership and approves payments before signing.
     ///
@@ -300,7 +299,7 @@ impl PreparedSigner<'_> {
     /// equal to `Global.coin_type` ([ZIP 374]), and is passed that origin. A key without an
     /// origin, with another seed's fingerprint, an unusable derivation path, an unsupported ZIP, or a mismatched coin type is left
     /// unsigned. The origin is the host's claim: before it signs, `sign` MUST derive the
-    /// key at the origin, in the tree that [`KeyOrigin::tree`] names, refuse any disallowed
+    /// key at the origin, using [`KeyOrigin::zip_number`] and [`KeyOrigin::path`], refuse any disallowed
     /// scope (such as ZIP 333's `scope == 1` while initial restrictions apply), and return
     /// `None` unless the derived public key is [`PqSigningRequest::public_key`]. A
     /// signature by any other key does not verify against the request, so this returns
@@ -316,13 +315,13 @@ impl PreparedSigner<'_> {
         self.sign_requests(|request, key_origin| match key_origin {
             Some(key_origin)
                 if key_origin.seed_fingerprint() == seed_fingerprint
-                    && key_origin.coin_type() == coin_type
+                    && key_origin.path().first() == Some(&coin_type)
                     && super::parse::check_key_origin(
                         key_origin,
                         request.parameters().scheme(),
                     )
                     .is_ok()
-                    && !matches!(key_origin.tree(), super::KeyTree::Other { .. }) =>
+                    && matches!(key_origin.zip_number(), 333 | 48) =>
             {
                 sign(request, key_origin)
             }
@@ -375,8 +374,8 @@ pub enum SignerError<E> {
     /// The input at this index spends a coin that is neither single-key nor a threshold,
     /// so this Signer cannot tell which keys sign it.
     UnsupportedBody(usize),
-    /// The input at this index already has a signature or an `input_script` that does not
-    /// spend its coin under the transaction's digest.
+    /// This input already has an invalid or noncanonical partial signature, or its
+    /// `input_script` does not spend its coin under the transaction's digest.
     InvalidExistingSignature(usize),
     /// The claimed values of the coins that the legacy and PQ inputs spend, less the values
     /// of the legacy and PQ outputs, are not the transparent value pool delta that the
@@ -387,8 +386,7 @@ pub enum SignerError<E> {
     Unsummarizable,
     /// A signer callback failed.
     Signer(E),
-    /// The signer callback returned a signature that is the wrong length or does not
-    /// verify.
+    /// The signer callback returned a malformed, invalid or noncanonical signature.
     Signature(PqSignatureError),
 }
 
@@ -406,7 +404,7 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             ),
             Self::InvalidExistingSignature(index) => write!(
                 f,
-                "PQ input {index} has a signature or input_script that does not spend its coin"
+                "PQ input {index} has an invalid or noncanonical partial signature or an invalid input script"
             ),
             Self::TransparentDeltaMismatch => f.write_str(
                 "the claimed values of the spent coins do not match the transparent value pool delta",
